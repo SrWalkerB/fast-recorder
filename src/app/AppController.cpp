@@ -1343,7 +1343,9 @@ std::wstring AppController::recordingTargetJson() {
     return L"{title:\"" + escapeJavaScriptString(m_recordingTarget->title) +
         L"\",app:\"" + escapeJavaScriptString(m_recordingTarget->appName) +
         L"\",icon:\"" + escapeJavaScriptString(m_recordingTarget->iconDataUrl) +
-        L"\",closed:" + jsonBoolean(!IsWindow(window)) + L"}";
+        L"\",closed:" + jsonBoolean(!IsWindow(window)) +
+        L",frozen:" + jsonBoolean(
+            IsWindow(window) && (IsIconic(window) || !IsWindowVisible(window))) + L"}";
 }
 
 void AppController::showWindowPicker(bool switching) {

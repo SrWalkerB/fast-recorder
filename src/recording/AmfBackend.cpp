@@ -516,11 +516,15 @@ bool AmfBackend::start(const RecordingSettings& settings, std::wstring& error) {
         error = L"O codec selecionado não é suportado pelo AMF.";
         return false;
     }
-    const auto capability = probeAmf();
-    const bool codecSupported = settings.codec == VideoCodec::Av1
-        ? capability.av1Supported
-        : capability.h264Supported;
-    if (!codecSupported) {
+    auto capability = knownAmfCapability();
+    const auto supportsCodec = [&] {
+        return settings.codec == VideoCodec::Av1 ? capability.av1Supported : capability.h264Supported;
+    };
+    // The known result may predate a driver update; only a fresh probe refuses.
+    if (!supportsCodec()) {
+        capability = probeAmf();
+    }
+    if (!supportsCodec()) {
         if (settings.codec == VideoCodec::Av1 && capability.h264Supported) {
             error = L"O encoder AMD desta GPU/driver não oferece AV1; use H.264.";
         } else {

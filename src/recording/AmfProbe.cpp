@@ -5,6 +5,8 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <mutex>
+#include <optional>
 #include <string>
 
 #ifndef FASTRECORD_HAS_AMF
@@ -74,9 +76,10 @@ bool createD3D11Device(Microsoft::WRL::ComPtr<ID3D11Device>& device) {
 
 #endif
 
-} // namespace
+std::mutex g_knownCapabilityMutex;
+std::optional<AmfProbeResult> g_knownCapability;
 
-AmfProbeResult probeAmf() {
+AmfProbeResult runProbe() {
     AmfProbeResult result{};
 
 #if FASTRECORD_HAS_AMF
@@ -180,6 +183,29 @@ AmfProbeResult probeAmf() {
 #endif
 
     return result;
+}
+
+} // namespace
+
+AmfProbeResult probeAmf() {
+    auto result = runProbe();
+    std::scoped_lock lock(g_knownCapabilityMutex);
+    if (result.h264Supported || result.av1Supported) {
+        g_knownCapability = result;
+    } else {
+        g_knownCapability.reset();
+    }
+    return result;
+}
+
+AmfProbeResult knownAmfCapability() {
+    {
+        std::scoped_lock lock(g_knownCapabilityMutex);
+        if (g_knownCapability) {
+            return *g_knownCapability;
+        }
+    }
+    return probeAmf();
 }
 
 } // namespace fastrecord::recording
