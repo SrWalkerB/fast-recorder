@@ -73,6 +73,7 @@ add_executable(fast-record WIN32
     src/transcription/TranscriptFormat.cpp
     src/transcription/TranscriptionService.cpp
     src/platform/CaptureSelector.cpp
+    src/platform/Monitors.cpp
     src/platform/TrayIcon.cpp
     src/platform/WindowsStartup.cpp
     src/recording/AmfBackend.cpp
@@ -343,6 +344,7 @@ add_executable(fast-record-tests
     src/app/AppSettings.cpp
     src/app/UpdateService.cpp
     src/transcription/TranscriptFormat.cpp
+    src/platform/Monitors.cpp
     src/platform/TrayIcon.cpp
     src/recording/AmfBackend.cpp
     src/recording/AmfProbe.cpp

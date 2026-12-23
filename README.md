@@ -17,7 +17,7 @@ O Fast Record vive na bandeja do sistema e abre um painel compacto quando você 
 
 - painel flutuante com acesso pela bandeja do Windows;
 - controles de gravar, pausar e parar;
-- captura do monitor atual em MP4/H.264;
+- captura do monitor escolhido, de uma janela ou de uma região em MP4/H.264;
 - opção de AV1 em MP4 quando o NVENC da NVIDIA ou o AMF da AMD anuncia suporte ao codec;
 - codificação por software ou seleção automática do Media Foundation;
 - codificação direta por NVENC quando a GPU NVIDIA compatível está disponível;
@@ -214,7 +214,7 @@ Gerenciador de Dispositivos, use H.264 e faça uma captura curta.
 
 ## Próximos passos
 
-- [x] gravar o monitor atual em MP4/H.264;
+- [x] gravar o monitor escolhido em MP4/H.264;
 - [x] migrar a captura para Windows Graphics Capture e Direct3D 11;
 - [x] capturar e mixar microfone e áudio do sistema com WASAPI;
 - [x] conectar NVENC ao fluxo de frames;

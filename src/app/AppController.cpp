@@ -133,6 +133,8 @@ bool AppController::initialize(bool startHidden) {
     m_recorder.setEngine(savedSettings.engine);
     m_codec = savedSettings.codec;
     m_area = savedSettings.captureArea;
+    m_captureMonitorId = savedSettings.captureMonitor;
+    m_monitors = platform::listMonitors();
     m_resolution = savedSettings.resolution;
     m_framesPerSecond = savedSettings.framesPerSecond;
     m_bitrateMbps = savedSettings.bitrateMbps;
@@ -467,7 +469,7 @@ void AppController::showTrayMenu() {
         menu,
         MF_STRING,
         CommandToggle,
-        m_recorder.isRecording() ? L"Parar gravação" : L"Gravar monitor atual");
+        m_recorder.isRecording() ? L"Parar gravação" : L"Iniciar gravação");
     AppendMenuW(menu, MF_STRING, CommandOpenFolder, L"Abrir pasta de gravações");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CommandAbout, L"Sobre");
@@ -636,6 +638,15 @@ void AppController::handleWebMessage(const std::wstring& message) {
         const std::wstring area = message.substr(5);
         if (area == L"monitor" || area == L"window" || area == L"region") {
             m_area = area;
+            persistSettings();
+        }
+        syncInterface();
+    } else if (message.starts_with(L"monitor:")) {
+        const std::wstring id = message.substr(8);
+        if (std::any_of(m_monitors.begin(), m_monitors.end(),
+                [&id](const auto& monitor) { return monitor.id == id; })) {
+            m_captureMonitorId = id;
+            m_area = L"monitor";
             persistSettings();
         }
         syncInterface();
@@ -1329,7 +1340,8 @@ void AppController::syncInterface() {
         L"\",engine:\"" + escapeJavaScriptString(engineValue()) +
         L"\",codec:\"" + escapeJavaScriptString(codecValue()) +
         L"\",area:\"" + escapeJavaScriptString(m_area) +
-        L"\",target:" + recordingTargetJson() +
+        L"\",monitors:" + monitorsJson() +
+        L",target:" + recordingTargetJson() +
         L",recordings:" + m_recordingsJson +
         L",transcription:" + transcriptionJson +
         L",status:\"" + escapeJavaScriptString(statusText()) +
@@ -1349,6 +1361,7 @@ void AppController::persistSettings() {
         m_recorder.engine(),
         m_codec,
         m_area,
+        m_captureMonitorId,
         m_resolution,
         m_framesPerSecond,
         m_bitrateMbps,
@@ -1359,6 +1372,40 @@ void AppController::persistSettings() {
         m_transcription.model,
     };
     saveAppSettings(settings);
+}
+
+const platform::MonitorInfo* AppController::captureMonitor() const {
+    const auto find = [this](const auto& matches) {
+        const auto found = std::find_if(m_monitors.begin(), m_monitors.end(), matches);
+        return found == m_monitors.end() ? nullptr : &*found;
+    };
+    if (const auto* chosen = find(
+            [this](const auto& monitor) { return monitor.id == m_captureMonitorId; })) {
+        return chosen;
+    }
+    const HMONITOR current = MonitorFromWindow(m_window, MONITOR_DEFAULTTONEAREST);
+    if (const auto* shown = find(
+            [current](const auto& monitor) { return monitor.handle == current; })) {
+        return shown;
+    }
+    return m_monitors.empty() ? nullptr : &m_monitors.front();
+}
+
+std::wstring AppController::monitorsJson() const {
+    const auto* selected = captureMonitor();
+    std::wstring json = L"[";
+    for (const auto& monitor : m_monitors) {
+        if (json.size() > 1) {
+            json += L",";
+        }
+        json += L"{id:\"" + escapeJavaScriptString(monitor.id) +
+            L"\",name:\"" + escapeJavaScriptString(monitor.name) +
+            L"\",width:" + std::to_wstring(monitor.bounds.right - monitor.bounds.left) +
+            L",height:" + std::to_wstring(monitor.bounds.bottom - monitor.bounds.top) +
+            L",primary:" + jsonBoolean(monitor.primary) +
+            L",selected:" + jsonBoolean(&monitor == selected) + L"}";
+    }
+    return json + L"]";
 }
 
 std::wstring AppController::recordingTargetJson() {
@@ -1462,9 +1509,9 @@ void AppController::startRecording(HWND selectedWindow) {
     }
 
     recording::RecordingSettings settings;
-    POINT cursor{};
-    GetCursorPos(&cursor);
-    settings.target.monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+    m_monitors = platform::listMonitors();
+    const auto* monitor = captureMonitor();
+    settings.target.monitor = monitor != nullptr ? monitor->handle : nullptr;
 
     if (m_area == L"window") {
         if (selectedWindow == nullptr) {
@@ -1481,12 +1528,13 @@ void AppController::startRecording(HWND selectedWindow) {
         settings.target.monitor = MonitorFromWindow(selectedWindow, MONITOR_DEFAULTTONEAREST);
     } else if (m_area == L"region") {
         RECT selectedRegion{};
-        if (!platform::chooseCaptureRegion(m_window, settings.target.monitor, selectedRegion)) {
+        if (!platform::chooseCaptureRegion(m_window, selectedRegion)) {
             m_status = L"Seleção de região cancelada.";
             syncInterface();
             return;
         }
         settings.target.kind = recording::CaptureTargetKind::SelectedRegion;
+        settings.target.monitor = MonitorFromRect(&selectedRegion, MONITOR_DEFAULTTONEAREST);
         settings.captureRegion = selectedRegion;
     } else {
         settings.target.kind = recording::CaptureTargetKind::CurrentMonitor;
@@ -1974,7 +2022,9 @@ LRESULT AppController::handleMessage(
         return 0;
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
+        m_monitors = platform::listMonitors();
         dockWindowToBottom();
+        syncInterface();
         return 0;
     case WM_COMMAND:
         handleCommand(LOWORD(wParam));

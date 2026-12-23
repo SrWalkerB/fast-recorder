@@ -92,6 +92,8 @@ AppSettings loadAppSettings(const std::wstring& registryPath) {
         settings.captureArea = area;
     }
 
+    settings.captureMonitor = readString(key, L"CaptureMonitor", settings.captureMonitor);
+
     const std::wstring resolution = readString(key, L"Resolution", settings.resolution);
     if (isValidResolution(resolution)) {
         settings.resolution = resolution;
@@ -136,6 +138,7 @@ bool saveAppSettings(const AppSettings& settings, const std::wstring& registryPa
         writeDword(key, L"Encoder", static_cast<DWORD>(settings.engine)) &&
         writeDword(key, L"Codec", static_cast<DWORD>(settings.codec)) &&
         writeString(key, L"CaptureArea", settings.captureArea) &&
+        writeString(key, L"CaptureMonitor", settings.captureMonitor) &&
         writeString(key, L"Resolution", settings.resolution) &&
         writeDword(key, L"FramesPerSecond", static_cast<DWORD>(
             isValidFrameRate(settings.framesPerSecond) ? settings.framesPerSecond : 30)) &&

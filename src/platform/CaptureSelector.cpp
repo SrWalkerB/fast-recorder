@@ -1,5 +1,7 @@
 #include "platform/CaptureSelector.h"
 
+#include "platform/Monitors.h"
+
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
@@ -13,6 +15,7 @@
 #include <cstdint>
 #include <cwctype>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -230,6 +233,16 @@ constexpr std::uint32_t kPanelDividerPixel = premultiplied(142, 142, 148, 255);
 constexpr COLORREF kSelectionError = RGB(255, 176, 102);
 constexpr int kMinimumRegionSize = 16;
 
+struct RegionPickerState;
+
+// One selection shared by the overlays shown on each monitor.
+struct RegionPickerSession {
+    std::vector<std::unique_ptr<RegionPickerState>> overlays;
+    RECT selected{};
+    bool accepted{false};
+    bool finished{false};
+};
+
 struct RegionPickerState {
     RegionPickerState() = default;
     RegionPickerState(const RegionPickerState&) = delete;
@@ -250,6 +263,7 @@ struct RegionPickerState {
         }
     }
 
+    RegionPickerSession* session{};
     HWND overlay{};
     RECT monitorRect{};
     int width{};
@@ -266,10 +280,8 @@ struct RegionPickerState {
     RECT painted{};
     POINT start{};
     POINT current{};
-    RECT selected{};
     bool dragging{false};
     bool tooSmall{false};
-    bool accepted{false};
 
     int scaled(float value) const { return static_cast<int>(std::lround(value * scale)); }
 };
@@ -558,6 +570,11 @@ LRESULT CALLBACK regionPickerProcedure(HWND window, UINT message, WPARAM wParam,
     switch (message) {
     case WM_LBUTTONDOWN:
         if (state != nullptr) {
+            for (const auto& other : state->session->overlays) {
+                if (other.get() != state && std::exchange(other->tooSmall, false)) {
+                    renderOverlay(*other, false);
+                }
+            }
             state->start = POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             state->current = state->start;
             state->dragging = true;
@@ -589,9 +606,9 @@ LRESULT CALLBACK regionPickerProcedure(HWND window, UINT message, WPARAM wParam,
             POINT bottomRight{clientSelection.right, clientSelection.bottom};
             ClientToScreen(window, &topLeft);
             ClientToScreen(window, &bottomRight);
-            state->selected = RECT{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
-            state->accepted = true;
-            DestroyWindow(window);
+            state->session->selected = RECT{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
+            state->session->accepted = true;
+            state->session->finished = true;
         }
         return 0;
     case WM_RBUTTONDOWN:
@@ -599,9 +616,9 @@ LRESULT CALLBACK regionPickerProcedure(HWND window, UINT message, WPARAM wParam,
         if (message == WM_RBUTTONDOWN || wParam == VK_ESCAPE) {
             if (state != nullptr) {
                 state->dragging = false;
+                state->session->finished = true;
             }
             ReleaseCapture();
-            DestroyWindow(window);
         }
         return 0;
     case WM_SETCURSOR:
@@ -610,7 +627,11 @@ LRESULT CALLBACK regionPickerProcedure(HWND window, UINT message, WPARAM wParam,
                 : LoadCursorW(nullptr, IDC_CROSS));
         return TRUE;
     case WM_CLOSE:
-        DestroyWindow(window);
+    case WM_DISPLAYCHANGE:
+        // The overlays no longer match the screens after a display change.
+        if (state != nullptr) {
+            state->session->finished = true;
+        }
         return 0;
     default:
         return DefWindowProcW(window, message, wParam, lParam);
@@ -691,53 +712,63 @@ std::vector<CaptureWindowInfo> listCaptureWindows(HWND excludedWindow) {
     return windows;
 }
 
-bool chooseCaptureRegion(HWND owner, HMONITOR monitor, RECT& region) {
-    MONITORINFO monitorInfo{};
-    monitorInfo.cbSize = sizeof(monitorInfo);
-    if (monitor == nullptr || !GetMonitorInfoW(monitor, &monitorInfo)) {
-        return false;
-    }
-
+bool chooseCaptureRegion(HWND owner, RECT& region) {
     if (!registerPickerClass(kRegionPickerClass, regionPickerProcedure,
             reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1))) {
         return false;
     }
 
-    RegionPickerState state;
-    state.monitorRect = monitorInfo.rcMonitor;
-    if (!prepareOverlay(state, monitor)) {
+    RegionPickerSession session;
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    HWND focused = nullptr;
+    for (const auto& monitor : listMonitors()) {
+        auto state = std::make_unique<RegionPickerState>();
+        state->session = &session;
+        state->monitorRect = monitor.bounds;
+        if (!prepareOverlay(*state, monitor.handle)) {
+            continue;
+        }
+        const HWND overlay = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
+            kRegionPickerClass,
+            L"Selecionar região · Fast Record",
+            WS_POPUP,
+            monitor.bounds.left,
+            monitor.bounds.top,
+            state->width,
+            state->height,
+            owner, nullptr, GetModuleHandleW(nullptr), state.get());
+        if (overlay == nullptr) {
+            continue;
+        }
+        if (focused == nullptr || PtInRect(&monitor.bounds, cursor)) {
+            focused = overlay;
+        }
+        session.overlays.push_back(std::move(state));
+    }
+    if (session.overlays.empty()) {
         return false;
     }
+
     if (owner != nullptr) {
         EnableWindow(owner, FALSE);
     }
-
-    const HWND overlay = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
-        kRegionPickerClass,
-        L"Selecionar região · Fast Record",
-        WS_POPUP,
-        monitorInfo.rcMonitor.left,
-        monitorInfo.rcMonitor.top,
-        monitorInfo.rcMonitor.right - monitorInfo.rcMonitor.left,
-        monitorInfo.rcMonitor.bottom - monitorInfo.rcMonitor.top,
-        owner, nullptr, GetModuleHandleW(nullptr), &state);
-    if (overlay == nullptr) {
-        if (owner != nullptr) {
-            EnableWindow(owner, TRUE);
-        }
-        return false;
+    for (const auto& state : session.overlays) {
+        renderOverlay(*state, true);
+        ShowWindow(state->overlay, SW_SHOWNOACTIVATE);
     }
-
-    renderOverlay(state, true);
-    ShowWindow(overlay, SW_SHOWNORMAL);
-    SetForegroundWindow(overlay);
-    SetFocus(overlay);
+    // One overlay takes the keyboard, so ESC works before any click.
+    SetForegroundWindow(focused);
+    SetFocus(focused);
 
     MSG message{};
-    while (IsWindow(overlay)) {
+    while (!session.finished) {
         const BOOL result = GetMessageW(&message, nullptr, 0, 0);
         if (result <= 0) {
+            if (result == 0) {
+                PostQuitMessage(static_cast<int>(message.wParam));
+            }
             break;
         }
         TranslateMessage(&message);
@@ -746,14 +777,19 @@ bool chooseCaptureRegion(HWND owner, HMONITOR monitor, RECT& region) {
 
     if (owner != nullptr) {
         EnableWindow(owner, TRUE);
-        if (IsWindowVisible(owner)) {
-            SetForegroundWindow(owner);
+    }
+    for (const auto& state : session.overlays) {
+        if (IsWindow(state->overlay)) {
+            DestroyWindow(state->overlay);
         }
     }
-    if (state.accepted) {
-        region = state.selected;
+    if (owner != nullptr && IsWindowVisible(owner)) {
+        SetForegroundWindow(owner);
     }
-    return state.accepted;
+    if (session.accepted) {
+        region = session.selected;
+    }
+    return session.accepted;
 }
 
 } // namespace fastrecord::platform

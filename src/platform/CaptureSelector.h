@@ -25,7 +25,8 @@ bool isCaptureWindowCandidate(HWND window, HWND excludedWindow);
 // Requires COM to be initialized on the calling thread for icon encoding.
 std::vector<CaptureWindowInfo> listCaptureWindows(HWND excludedWindow);
 
-// Shows a full-monitor drag overlay and returns the selected desktop rectangle.
-bool chooseCaptureRegion(HWND owner, HMONITOR monitor, RECT& region);
+// Shows a drag overlay on every monitor and returns the selected desktop
+// rectangle, which always fits in a single monitor.
+bool chooseCaptureRegion(HWND owner, RECT& region);
 
 } // namespace fastrecord::platform

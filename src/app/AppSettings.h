@@ -11,6 +11,8 @@ struct AppSettings {
     recording::EncoderEngine engine{recording::EncoderEngine::Automatic};
     recording::VideoCodec codec{recording::VideoCodec::H264};
     std::wstring captureArea{L"monitor"};
+    // Identifier from platform::listMonitors(); empty until the user picks one.
+    std::wstring captureMonitor;
     std::wstring resolution{L"1920x1080"};
     int framesPerSecond{30};
     int bitrateMbps{20};

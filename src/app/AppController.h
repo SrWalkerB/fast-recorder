@@ -1,6 +1,7 @@
 #pragma once
 
 #include "platform/CaptureSelector.h"
+#include "platform/Monitors.h"
 #include "platform/TrayIcon.h"
 #include "app/UpdateService.h"
 #include "recording/AmfProbe.h"
@@ -94,6 +95,10 @@ private:
     void showWindowPicker(bool switching);
     void recordPickedWindow(const std::wstring& value);
     std::wstring recordingTargetJson();
+    // The chosen monitor or, without a choice or while it is unplugged, the one
+    // showing Fast Record. Null only when Windows reports no monitor.
+    const platform::MonitorInfo* captureMonitor() const;
+    std::wstring monitorsJson() const;
     void togglePause();
     void stopRecording();
     void toggleRecording();
@@ -155,6 +160,8 @@ private:
     int m_bitrateMbps{20};
     recording::VideoCodec m_codec{recording::VideoCodec::H264};
     std::wstring m_area{L"monitor"};
+    std::vector<platform::MonitorInfo> m_monitors;
+    std::wstring m_captureMonitorId;
     std::wstring m_resolution{L"1920x1080"};
     std::wstring m_status{L"Pronto para gravar"};
     std::chrono::steady_clock::time_point m_recordingResumedAt{};

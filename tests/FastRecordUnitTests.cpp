@@ -1,5 +1,6 @@
 #include "app/AppSettings.h"
 #include "app/UpdateService.h"
+#include "platform/Monitors.h"
 #include "platform/TrayIcon.h"
 #include "resources/resource.h"
 #include "recording/AmfBackend.h"
@@ -183,6 +184,7 @@ void testSettingsPersistence() {
     expected.engine = fastrecord::recording::EncoderEngine::Amf;
     expected.codec = fastrecord::recording::VideoCodec::Av1;
     expected.captureArea = L"region";
+    expected.captureMonitor = L"\\\\?\\DISPLAY#GSM5B7F#1";
     expected.resolution = L"2560x1440";
     expected.framesPerSecond = 120;
     expected.bitrateMbps = 63;
@@ -197,6 +199,8 @@ void testSettingsPersistence() {
     const fastrecord::AppSettings loaded = fastrecord::loadAppSettings(path);
     expect(loaded.engine == expected.engine && loaded.codec == expected.codec,
         L"encoder e codec sobrevivem ao round-trip");
+    expect(loaded.captureMonitor == expected.captureMonitor && defaults.captureMonitor.empty(),
+        L"o monitor escolhido sobrevive ao round-trip e começa vazio");
     expect(loaded.captureArea == expected.captureArea && loaded.resolution == expected.resolution,
         L"área e resolução sobrevivem ao round-trip");
     expect(loaded.framesPerSecond == expected.framesPerSecond &&
@@ -546,6 +550,24 @@ void testCapabilityProbes() {
         L"AV1 só é anunciado pela sonda AMF com contexto inicializado");
 }
 
+void testMonitorList() {
+    const auto monitors = fastrecord::platform::listMonitors();
+    if (monitors.empty()) {
+        return; // no desktop in this session
+    }
+    std::size_t primaries = 0;
+    for (std::size_t index = 0; index < monitors.size(); ++index) {
+        primaries += monitors[index].primary ? 1 : 0;
+        expect(monitors[index].handle != nullptr && !monitors[index].id.empty(),
+            L"cada monitor tem um identificador para ser lembrado");
+        for (std::size_t other = index + 1; other < monitors.size(); ++other) {
+            expect(monitors[index].id != monitors[other].id,
+                L"monitores diferentes têm identificadores diferentes");
+        }
+    }
+    expect(primaries == 1, L"a lista marca exatamente um monitor principal");
+}
+
 void testTrayPulseFrames() {
     expect(fastrecord::platform::TrayIcon::createRecordingFrame(4, 1.0F) == nullptr,
         L"o quadro de gravação recusa tamanhos pequenos demais");
@@ -873,8 +895,9 @@ void testUiContract() {
         L"a interface avisa quando a gravação não inicia");
     expect(page.find(L"id=\"windowPicker\"") != std::wstring::npos &&
             page.find(L"record-window:") != std::wstring::npos &&
-            page.find(L"window-picker-cancel") != std::wstring::npos,
-        L"a interface permite escolher e cancelar a janela gravada");
+            page.find(L"window-picker-cancel") != std::wstring::npos &&
+            page.find(L"send('monitor:'+") != std::wstring::npos,
+        L"a interface permite escolher o monitor e a janela gravada");
     expect(page.find(L"data-tab=\"transcription\"") != std::wstring::npos &&
             page.find(L"id=\"videoDrop\"") != std::wstring::npos,
         L"a interface oferece a aba de transcrição com área para soltar vídeos");
@@ -1000,6 +1023,7 @@ int wmain() {
     testAudioContract();
     testAudioMixer();
     testCapabilityProbes();
+    testMonitorList();
     testTrayPulseFrames();
     testAmfBackendFailurePath();
     testAv1Bitstream();

@@ -238,6 +238,8 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#242426;col
 .fr #updateRow{display:flex;gap:5px}
 .fr #updateRow.novo{color:var(--texto)}
 .fr #updateRow.erro,.fr #transcriptionNote.erro{color:var(--erro)}
+.fr .numero{position:absolute;left:0;right:0;top:14px;text-align:center;font-size:10px;line-height:10px;font-weight:600;pointer-events:none}
+.fr .opt[aria-expanded=true] .dica{display:none}
 </style>
 </head>
 <body>
@@ -261,9 +263,9 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#242426;col
 <symbol id="i-pausa" viewBox="0 0 20 20"><path d="M7 5v10M13 5v10" stroke-width="3"/></symbol>
 <symbol id="i-parar" viewBox="0 0 20 20"><rect x="5" y="5" width="10" height="10" rx="1.8" fill="currentColor" stroke="none"/></symbol>
 <symbol id="i-busca" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="M13 13l4 4"/></symbol>
-<symbol id="i-video" viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2.2"/><path d="M8.5 7.6v4.8l4-2.4z" fill="currentColor" stroke="none"/></symbol>
 )HTML"
-LR"HTML(<symbol id="i-enviar" viewBox="0 0 20 20"><path d="M10 13V3.5M6.5 7L10 3.5 13.5 7M3.5 12.5v2A1.5 1.5 0 0 0 5 16h10a1.5 1.5 0 0 0 1.5-1.5v-2"/></symbol>
+LR"HTML(<symbol id="i-video" viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2.2"/><path d="M8.5 7.6v4.8l4-2.4z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-enviar" viewBox="0 0 20 20"><path d="M10 13V3.5M6.5 7L10 3.5 13.5 7M3.5 12.5v2A1.5 1.5 0 0 0 5 16h10a1.5 1.5 0 0 0 1.5-1.5v-2"/></symbol>
 <symbol id="i-baixar" viewBox="0 0 20 20"><path d="M10 3.5V13M6.5 9.5L10 13l3.5-3.5M3.5 16.5h13"/></symbol>
 <symbol id="i-chip" viewBox="0 0 20 20"><rect x="5" y="5" width="10" height="10" rx="1.5"/><path d="M8 2.5V5M12 2.5V5M8 15v2.5M12 15v2.5M2.5 8H5M2.5 12H5M15 8h2.5M15 12h2.5"/></symbol>
 <symbol id="i-setas" viewBox="0 0 20 20"><path d="M6.5 8L10 4.5 13.5 8M6.5 12l3.5 3.5 3.5-3.5"/></symbol>
@@ -348,10 +350,10 @@ LR"HTML(<symbol id="i-enviar" viewBox="0 0 20 20"><path d="M10 13V3.5M6.5 7L10 3
 <div class="doca">
 <div class="parte" id="dockIdle">
 <div class="grupo" id="areaSelect" role="radiogroup" aria-label="Área da tela">
-<button class="opt" role="radio" data-value="monitor" aria-checked="true" aria-label="Tela inteira: Grava tudo o que aparece no monitor"><svg width="23" height="23" aria-hidden="true"><use href="#i-monitor"/></svg><span class="dica" aria-hidden="true"><span class="forte">Tela inteira</span><span class="peq">Grava tudo o que aparece no monitor</span></span></button>
-<button class="opt" role="radio" data-value="window" aria-checked="false" aria-label="Janela: Grava só um programa aberto"><svg width="23" height="23" aria-hidden="true"><use href="#i-janela"/></svg><span class="dica" aria-hidden="true"><span class="forte">Janela</span><span class="peq">Grava só um programa aberto</span></span></button>
+<button class="opt" id="monitorButton" role="radio" data-value="monitor" aria-checked="true" aria-label="Tela inteira: Grava tudo o que aparece no monitor"><svg width="23" height="23" aria-hidden="true"><use href="#i-monitor"/></svg><span class="numero num" id="monitorNumber" aria-hidden="true" hidden></span><span class="dica" aria-hidden="true"><span class="forte">Tela inteira</span><span class="peq">Grava tudo o que aparece no monitor</span></span></button>
 )HTML"
-LR"HTML(<button class="opt" role="radio" data-value="region" aria-checked="false" aria-label="Região: Grava a parte da tela que você marcar"><svg width="23" height="23" aria-hidden="true"><use href="#i-regiao"/></svg><span class="dica" aria-hidden="true"><span class="forte">Região</span><span class="peq">Grava a parte da tela que você marcar</span></span></button>
+LR"HTML(<button class="opt" role="radio" data-value="window" aria-checked="false" aria-label="Janela: Grava só um programa aberto"><svg width="23" height="23" aria-hidden="true"><use href="#i-janela"/></svg><span class="dica" aria-hidden="true"><span class="forte">Janela</span><span class="peq">Grava só um programa aberto</span></span></button>
+<button class="opt" role="radio" data-value="region" aria-checked="false" aria-label="Região: Grava a parte da tela que você marcar"><svg width="23" height="23" aria-hidden="true"><use href="#i-regiao"/></svg><span class="dica" aria-hidden="true"><span class="forte">Região</span><span class="peq">Grava a parte da tela que você marcar</span></span></button>
 </div><span class="fio"></span>
 <div class="grupo" style="gap:4px">
 <button class="opt" id="mic" role="switch" aria-checked="false" aria-label="Microfone"><svg width="21" height="21" aria-hidden="true"><use href="#i-mic-off"/></svg><span class="dica" aria-hidden="true"><span class="forte">Microfone</span><span class="peq">Desligado</span></span></button>
@@ -467,6 +469,25 @@ function closeMenu(refocus){
   const owner=menuOwner;menuOwner=null;menu.hidden=true;owner.setAttribute('aria-expanded','false');
   if(refocus)owner.focus();
 }
+/* Cada item é [valor, texto, nota]; largura 0 acompanha o botão. */
+const openMenu=(trigger,title,items,current,width,onPick)=>{
+  closeMenu();menuOwner=trigger;trigger.setAttribute('aria-expanded','true');menu.setAttribute('aria-label',title);
+  menu.replaceChildren(...items.map(([value,text,note])=>{
+    const on=value===current,option=make('button','opcao'),mark=make('span','marcado'),copy=make('span','rot');
+    option.setAttribute('role','option');option.setAttribute('aria-selected',String(on));
+    if(on)mark.append(icon('certo',16));
+    copy.append(make('span','',text));if(note)copy.append(make('span','peq',note));
+    option.append(mark,copy);option.onclick=()=>{closeMenu(true);onPick(value)};
+    return option;
+  }));
+  menu.hidden=false;
+  const app=$('app').getBoundingClientRect(),box=trigger.getBoundingClientRect();
+)HTML"
+LR"HTML(  menu.style.width=(width||box.width)+'px';menu.style.left=box.left-app.left+'px';
+  const below=box.bottom-app.top+5,above=box.top-app.top-menu.offsetHeight-5;
+  menu.style.top=(below+menu.offsetHeight>app.height-12&&above>8?above:Math.min(below,app.height-menu.offsetHeight-12))+'px';
+  (menu.querySelector('[aria-selected=true]')||menu.firstChild).focus();
+};
 const selectControl=(id,onChange)=>{
   const trigger=$(id),label=make('span');
   trigger.append(label,icon('setas',20));
@@ -475,24 +496,7 @@ const selectControl=(id,onChange)=>{
     const option=choices[id].find(x=>x[0]===String(value))||choices[id][0];
     trigger.dataset.value=option[0];setText(label,option[1]);trigger.setAttribute('aria-label',trigger.dataset.label+': '+option[1]);
   };
-  const open=()=>{
-    closeMenu();menuOwner=trigger;trigger.setAttribute('aria-expanded','true');menu.setAttribute('aria-label',trigger.dataset.label);
-    menu.replaceChildren(...choices[id].map(([value,text,note])=>{
-      const on=value===trigger.dataset.value,option=make('button','opcao'),mark=make('span','marcado'),copy=make('span','rot');
-      option.setAttribute('role','option');option.setAttribute('aria-selected',String(on));
-      if(on)mark.append(icon('certo',16));
-      copy.append(make('span','',text));if(note)copy.append(make('span','peq',note));
-      option.append(mark,copy);option.onclick=()=>{set(value);closeMenu(true);onChange(value)};
-      return option;
-    }));
-    menu.hidden=false;
-)HTML"
-LR"HTML(    const app=$('app').getBoundingClientRect(),box=trigger.getBoundingClientRect();
-    menu.style.width=box.width+'px';menu.style.left=box.left-app.left+'px';
-    const below=box.bottom-app.top+5,above=box.top-app.top-menu.offsetHeight-5;
-    menu.style.top=(below+menu.offsetHeight>app.height-12&&above>8?above:Math.min(below,app.height-menu.offsetHeight-12))+'px';
-    (menu.querySelector('[aria-selected=true]')||menu.firstChild).focus();
-  };
+  const open=()=>openMenu(trigger,trigger.dataset.label,choices[id],trigger.dataset.value,0,value=>{set(value);onChange(value)});
   trigger.onclick=()=>menuOwner===trigger?closeMenu(true):open();
   trigger.addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();open()}});
   set(choices[id][0][0]);
@@ -541,7 +545,23 @@ const renderSettings=s=>{
 const areaButtons=[...document.querySelectorAll('#areaSelect .opt')];
 const pickArea=button=>{paintArea(button.dataset.value);send('area:'+button.dataset.value)};
 const paintArea=area=>areaButtons.forEach(x=>{const on=x.dataset.value===area;x.setAttribute('aria-checked',String(on));x.tabIndex=on?0:-1});
-areaButtons.forEach(button=>button.onclick=()=>pickArea(button));
+areaButtons.forEach(button=>button.onclick=()=>{
+  if(button!==$('monitorButton')||monitors.length<2)return pickArea(button);
+  if(menuOwner===button)return closeMenu(true);
+  pickArea(button);
+  openMenu(button,'Monitor que será gravado',monitors.map((m,i)=>[m.id,'Monitor '+(i+1)+(m.name?' · '+m.name:''),(m.primary?'Principal · ':'')+m.width+'×'+m.height]),monitors.find(m=>m.selected)?.id,240,id=>send('monitor:'+id));
+});
+/* Com um monitor só, o botão continua direto: sem número e sem menu. */
+let monitors=[];
+const renderMonitors=items=>{
+  monitors=Array.isArray(items)?items:[];
+  const several=monitors.length>1,index=monitors.findIndex(m=>m.selected),chosen=monitors[index],button=$('monitorButton');
+  const note=several&&chosen?'Monitor '+(index+1)+(chosen.name?' · '+chosen.name:''):'Grava tudo o que aparece no monitor';
+  $('monitorNumber').hidden=!several||!chosen;setText($('monitorNumber'),String(index+1));
+  setText(button.querySelector('.dica .peq'),note);button.setAttribute('aria-label','Tela inteira: '+note);
+  if(several)button.setAttribute('aria-haspopup','listbox');else button.removeAttribute('aria-haspopup');
+  return several&&chosen?'Gravando o monitor '+(index+1):'Gravando a tela inteira';
+};
 $('areaSelect').addEventListener('keydown',e=>stepFocus(areaButtons,e,pickArea));
 $('mic').onclick=()=>send('toggle-mic');
 $('systemAudio').onclick=()=>send('toggle-system-audio');
@@ -560,7 +580,9 @@ const paintLocked=(id,on,name,label,compact)=>{const row=$(id),value=on?'Ligado'
 const formatElapsed=seconds=>{const total=Math.max(0,Math.floor(Number(seconds)||0));return[Math.floor(total/3600),Math.floor(total%3600/60),total%60].map(pad).join(':')};
 const renderDock=s=>{
   const paused=Boolean(s.paused),target=s.recording?s.target:null,closed=Boolean(target&&target.closed);
-  recording=Boolean(s.recording);if(recording)clearStartError();paintDock();paintArea(s.area);
+  if(s.recording&&!recording&&menuOwner===$('monitorButton'))closeMenu();
+  recording=Boolean(s.recording);if(recording)clearStartError();
+  const screenLabel=renderMonitors(s.monitors);paintDock();paintArea(s.area);
   $('app').classList.toggle('pausado',recording&&paused);
   paintSource('mic',Boolean(s.microphone),'mic');paintSource('systemAudio',Boolean(s.systemAudio),'som');
   paintLocked('lockedMic',Boolean(s.microphone),'mic','Microfone',Boolean(target));paintLocked('lockedAudio',Boolean(s.systemAudio),'som','Áudio do PC',Boolean(target));
@@ -572,7 +594,7 @@ const renderDock=s=>{
   if(named)setText(letter,(target.app||target.title||'?').trim().charAt(0).toUpperCase());
   const name=named?(target.app&&!target.title.includes(target.app)?target.app+' · '+target.title:target.title):'';
   label.hidden=closed||(paused&&!named);label.classList.toggle('corta',named);
-  setText(label,named?name:s.area==='region'?'Gravando uma região':'Gravando a tela inteira');label.title=name;
+  setText(label,named?name:s.area==='region'?'Gravando uma região':screenLabel);label.title=name;
   const change=$('targetSwitch');change.hidden=!target;change.className='btn trocar '+(closed?'pri':'sec');
   change.title=closed?'A janela gravada foi fechada. Clique para escolher outra.':'Trocar a janela gravada';
   const pause=$('pause'),action=paused?'Continuar':'Pausar';
@@ -598,7 +620,8 @@ const renderSegments=segments=>{
   if(key===segmentsKey)return;
   segmentsKey=key;
   const hours=segments.some(x=>x.startMs>=3600000);
-  $('transcriptSegments').replaceChildren(...segments.map(item=>{const row=make('p','trecho');if(hours)row.style.gridTemplateColumns='68px 1fr';row.append(make('time','',transcriptTime(item.startMs,hours)),make('span','',(item.text||'').trim()));return row}));
+)HTML"
+LR"HTML(  $('transcriptSegments').replaceChildren(...segments.map(item=>{const row=make('p','trecho');if(hours)row.style.gridTemplateColumns='68px 1fr';row.append(make('time','',transcriptTime(item.startMs,hours)),make('span','',(item.text||'').trim()));return row}));
   $('transcriptOutput').querySelector('.rola').scrollTop=0;
 };
 const renderTranscription=t=>{
@@ -615,8 +638,7 @@ const renderTranscription=t=>{
   setText($('transcriptionFileName'),t.videoName||'');$('transcriptionFileName').title=t.videoName||'';
   $('transcriptionChange').hidden=busy||silent;
   $('modelTitle').hidden=$('modelOptions').hidden=silent&&!dropping;
-)HTML"
-LR"HTML(  modelButtons.forEach(x=>{const on=x===button,value=x.dataset.value;x.setAttribute('aria-checked',String(on));x.tabIndex=on?0:-1;x.disabled=busy;setText(x.lastElementChild,readyModels.includes(value)?'Baixado':'~'+modelSizes[value]+' MiB')});
+  modelButtons.forEach(x=>{const on=x===button,value=x.dataset.value;x.setAttribute('aria-checked',String(on));x.tabIndex=on?0:-1;x.disabled=busy;setText(x.lastElementChild,readyModels.includes(value)?'Baixado':'~'+modelSizes[value]+' MiB')});
   $('transcriptionSilent').hidden=!silent||dropping;
   $('transcriptionReady').hidden=busy||silent||dropping;
   $('transcriptionModelAction').hidden=ready;$('transcriptionStart').hidden=!ready;
