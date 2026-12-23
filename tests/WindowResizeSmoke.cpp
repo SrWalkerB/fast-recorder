@@ -1,5 +1,5 @@
-// Records a test window while it is resized, maximized and restored, and
-// checks that the recording keeps going until it is stopped.
+// Records a test window while it is resized, maximized and restored, then moves
+// the recording to another window, and checks that it keeps going until stopped.
 //
 //   window-resize-smoke.exe <output-dir> [nvenc|software]
 #include "recording/MediaFoundationBackend.h"
@@ -94,7 +94,8 @@ int wmain(int argc, wchar_t** argv) {
     std::filesystem::create_directories(outputDirectory);
 
     std::atomic<HWND> window{nullptr};
-    std::thread ui([&window] {
+    std::atomic<HWND> otherWindow{nullptr};
+    std::thread ui([&window, &otherWindow] {
         WNDCLASSEXW windowClass{sizeof(windowClass)};
         windowClass.lpfnWndProc = testWindowProc;
         windowClass.hInstance = GetModuleHandleW(nullptr);
@@ -105,6 +106,10 @@ int wmain(int argc, wchar_t** argv) {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 640, 400,
             nullptr, nullptr, windowClass.hInstance, nullptr);
         SetTimer(hwnd, 1, 16, nullptr);
+        otherWindow = CreateWindowExW(0, windowClass.lpszClassName, L"Fast Record switch smoke",
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE, 950, 150, 700, 500,
+            nullptr, nullptr, windowClass.hInstance, nullptr);
+        SetTimer(otherWindow.load(), 1, 16, nullptr);
         window = hwnd;
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {
@@ -120,6 +125,7 @@ int wmain(int argc, wchar_t** argv) {
     RecordingSettings settings{};
     settings.target.kind = CaptureTargetKind::SelectedWindow;
     settings.target.window = hwnd;
+    settings.retarget = std::make_shared<CaptureRetarget>();
     settings.outputDirectory = outputDirectory;
     settings.width = 1280;
     settings.height = 720;
@@ -172,6 +178,13 @@ int wmain(int argc, wchar_t** argv) {
         }
         std::wcout << L"  passo: " << step.name << L"\n";
         checkRunning(step.name);
+    }
+
+    for (const HWND next : {otherWindow.load(), hwnd}) {
+        if (stoppedEarly) break;
+        settings.retarget->request(next);
+        std::wcout << L"  passo: trocar a janela gravada\n";
+        checkRunning(L"trocar a janela gravada");
     }
 
     const bool stopped = backend->stop(error);

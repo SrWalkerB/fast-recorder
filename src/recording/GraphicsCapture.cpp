@@ -177,11 +177,15 @@ void GraphicsCapture::switchToWindow(HWND window) {
         return;
     }
 
+    // A frame pool accepts a single capture session in its lifetime, so the new
+    // window needs a new pool; Recreate() would make startSession() fail.
     m_session.Close();
+    m_pool.Close();
     m_item = item;
     m_size = size;
     m_poolSize = size;
-    m_pool.Recreate(m_runtimeDevice, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, m_poolSize);
+    m_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+        m_runtimeDevice, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, m_poolSize);
     configureStream();
     startSession();
 }
