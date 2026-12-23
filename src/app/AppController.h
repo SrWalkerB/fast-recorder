@@ -64,6 +64,8 @@ private:
     bool createMainWindow();
     bool createTrayIcon();
     void dockWindowToBottom();
+    // Sizes the window for a monitor: its DPI, reduced when it would not fit.
+    void placeWindow(HMONITOR monitor, const POINT* topLeft, UINT flags);
     void showMainWindow();
     void handleTrayEvent(WPARAM eventCode, LPARAM eventData);
     void showTrayMenu();
@@ -74,6 +76,7 @@ private:
     void handleUpdateTaskFinished();
     void chooseTranscriptionVideo();
     void handleDroppedFiles(HDROP dropHandle);
+    void acceptDroppedVideo(const std::vector<std::wstring>& paths);
     void selectTranscriptionModel(transcription::Model model);
     void beginTranscriptionModelDownload();
     void beginVideoTranscription();
@@ -142,6 +145,8 @@ private:
     bool m_shutdownStarted{false};
     bool m_settingsLoaded{false};
     bool m_webViewReady{false};
+    bool m_placingWindow{false};
+    double m_uiScale{0.0};
     bool m_microphoneEnabled{true};
     bool m_systemAudioEnabled{true};
     bool m_alwaysOnTop{false};

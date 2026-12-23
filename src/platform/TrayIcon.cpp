@@ -133,12 +133,10 @@ HICON iconFromCanvas(const Canvas& canvas) {
     return icon;
 }
 
-constexpr Color kOutline{14, 15, 19};
-constexpr Color kRingLight{246, 247, 250};
-constexpr Color kRecordDim{196, 32, 44};
-constexpr Color kRecordBright{255, 59, 70};
-constexpr Color kPausedRing{150, 156, 168};
-constexpr Color kPausedFill{38, 41, 49};
+constexpr Color kSymbol{255, 255, 255};
+constexpr Color kRecordDim{184, 31, 42};
+constexpr Color kRecordBright{255, 59, 71};
+constexpr Color kPausedFill{107, 113, 128};
 
 std::uint8_t mix(std::uint8_t from, std::uint8_t to, float amount) {
     return static_cast<std::uint8_t>(std::lround(from + (to - from) * amount));
@@ -160,20 +158,16 @@ HICON TrayIcon::createRecordingFrame(int size, float intensity) {
         return nullptr;
     }
     intensity = std::clamp(intensity, 0.0F, 1.0F);
-    const float unit = size / 16.0F;
+    const float unit = size / 32.0F;
 
-    // Inverted logo: light ring around a solid red "record" dot that breathes.
-    // The dark rim keeps the shape readable on light taskbars too.
+    // Solid disc instead of the idle ring, so the state reads by shape too.
     Canvas canvas(size);
-    canvas.disc(8.0F * unit - 0.25F, kOutline, 0.9F);
-    canvas.disc(6.9F * unit, kRingLight);
-    canvas.disc(5.0F * unit, kOutline, 0.55F);
-    const Color core{
+    canvas.disc(15.5F * unit, Color{
         mix(kRecordDim.red, kRecordBright.red, intensity),
         mix(kRecordDim.green, kRecordBright.green, intensity),
         mix(kRecordDim.blue, kRecordBright.blue, intensity),
-    };
-    canvas.disc((3.6F + 0.9F * intensity) * unit, core);
+    });
+    canvas.disc(6.0F * unit, kSymbol);
     return iconFromCanvas(canvas);
 }
 
@@ -181,19 +175,12 @@ HICON TrayIcon::createPausedIcon(int size) {
     if (size < 8) {
         return nullptr;
     }
-    const float unit = size / 16.0F;
-    const float center = size / 2.0F;
+    const float unit = size / 32.0F;
 
     Canvas canvas(size);
-    canvas.disc(8.0F * unit - 0.25F, kOutline, 0.9F);
-    canvas.disc(6.9F * unit, kPausedRing);
-    canvas.disc(5.6F * unit, kPausedFill);
-    const float barWidth = 1.7F * unit;
-    const float gap = 1.0F * unit;
-    const float top = center - 3.0F * unit;
-    const float bottom = center + 3.0F * unit;
-    canvas.rect(center - gap - barWidth, top, center - gap, bottom, kRingLight);
-    canvas.rect(center + gap, top, center + gap + barWidth, bottom, kRingLight);
+    canvas.disc(15.5F * unit, kPausedFill);
+    canvas.rect(10.0F * unit, 9.0F * unit, 14.0F * unit, 23.0F * unit, kSymbol);
+    canvas.rect(18.0F * unit, 9.0F * unit, 22.0F * unit, 23.0F * unit, kSymbol);
     return iconFromCanvas(canvas);
 }
 

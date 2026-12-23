@@ -34,6 +34,31 @@ std::wstring webViewDataDirectory() {
     return error ? std::wstring{} : directory.wstring();
 }
 
+// Files dropped on the page arrive as objects because only the host may see paths.
+std::vector<std::wstring> droppedFilePaths(ICoreWebView2WebMessageReceivedEventArgs* args) {
+    std::vector<std::wstring> paths;
+    ComPtr<ICoreWebView2WebMessageReceivedEventArgs2> argsWithObjects;
+    ComPtr<ICoreWebView2ObjectCollectionView> objects;
+    UINT32 count = 0;
+    if (args == nullptr || FAILED(args->QueryInterface(IID_PPV_ARGS(&argsWithObjects))) ||
+        FAILED(argsWithObjects->get_AdditionalObjects(&objects)) || !objects ||
+        FAILED(objects->get_Count(&count))) {
+        return paths;
+    }
+    for (UINT32 index = 0; index < count; ++index) {
+        ComPtr<IUnknown> object;
+        ComPtr<ICoreWebView2File> file;
+        LPWSTR rawPath = nullptr;
+        if (SUCCEEDED(objects->GetValueAtIndex(index, &object)) && object &&
+            SUCCEEDED(object.As(&file)) && SUCCEEDED(file->get_Path(&rawPath)) &&
+            rawPath != nullptr) {
+            paths.emplace_back(rawPath);
+            CoTaskMemFree(rawPath);
+        }
+    }
+    return paths;
+}
+
 } // namespace
 
 LRESULT CALLBACK WebViewHost::fileDropProcedure(
@@ -82,6 +107,7 @@ bool WebViewHost::initialize(
     HWND owner,
     std::wstring html,
     MessageCallback messageCallback,
+    FilesCallback filesCallback,
     ReadyCallback readyCallback) {
     if (owner == nullptr) {
         return false;
@@ -90,6 +116,7 @@ bool WebViewHost::initialize(
     m_owner = owner;
     m_html = std::move(html);
     m_messageCallback = std::move(messageCallback);
+    m_filesCallback = std::move(filesCallback);
     m_readyCallback = std::move(readyCallback);
 
     const std::wstring dataDirectory = webViewDataDirectory();
@@ -139,7 +166,7 @@ bool WebViewHost::initialize(
 
                             ComPtr<ICoreWebView2Controller2> controller2;
                             if (SUCCEEDED(m_controller.As(&controller2)) && controller2) {
-                                COREWEBVIEW2_COLOR background{255, 8, 9, 12};
+                                COREWEBVIEW2_COLOR background{255, 36, 36, 38};
                                 controller2->put_DefaultBackgroundColor(background);
                             }
 
@@ -151,7 +178,11 @@ bool WebViewHost::initialize(
                                             rawMessage != nullptr) {
                                             const std::wstring message(rawMessage);
                                             CoTaskMemFree(rawMessage);
-                                            if (m_messageCallback) {
+                                            if (message == L"drop-video") {
+                                                if (m_filesCallback) {
+                                                    m_filesCallback(droppedFilePaths(args));
+                                                }
+                                            } else if (m_messageCallback) {
                                                 m_messageCallback(message);
                                             }
                                         }
@@ -160,7 +191,7 @@ bool WebViewHost::initialize(
                                 &m_messageToken);
                             m_messageHandlerRegistered = true;
 
-                            resize();
+                            setScale(m_scale);
                             m_controller->put_IsVisible(TRUE);
                             m_webView->NavigateToString(m_html.c_str());
                             if (m_readyCallback) {
@@ -181,6 +212,16 @@ void WebViewHost::resize() {
     RECT bounds{};
     GetClientRect(m_owner, &bounds);
     m_controller->put_Bounds(bounds);
+}
+
+void WebViewHost::setScale(double scale) {
+    m_scale = scale;
+    ComPtr<ICoreWebView2Controller3> controller3;
+    if (m_controller && SUCCEEDED(m_controller.As(&controller3)) && controller3) {
+        controller3->put_ShouldDetectMonitorScaleChanges(FALSE);
+        controller3->put_RasterizationScale(scale);
+    }
+    resize();
 }
 
 void WebViewHost::executeScript(const std::wstring& script) {
@@ -205,6 +246,7 @@ void WebViewHost::close() {
     m_owner = nullptr;
     m_html.clear();
     m_messageCallback = {};
+    m_filesCallback = {};
     m_readyCallback = {};
 }
 

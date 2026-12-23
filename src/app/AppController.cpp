@@ -12,12 +12,14 @@
 #include <propkey.h>
 #include <propsys.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cwchar>
 #include <cwctype>
 #include <iomanip>
@@ -28,6 +30,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#pragma comment(lib, "shcore.lib")
 
 namespace fastrecord {
 
@@ -183,6 +187,7 @@ bool AppController::initialize(bool startHidden) {
         m_window,
         std::move(appPage),
         [this](const std::wstring& message) { handleWebMessage(message); },
+        [this](const std::vector<std::wstring>& paths) { acceptDroppedVideo(paths); },
         [this](bool ready) {
             if (!ready) {
                 m_status = L"Não foi possível iniciar a interface WebView2";
@@ -307,7 +312,7 @@ bool AppController::createMainWindow() {
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     windowClass.hIcon = m_icon;
     windowClass.hIconSm = windowClass.hIcon;
-    windowClass.hbrBackground = CreateSolidBrush(RGB(8, 9, 12));
+    windowClass.hbrBackground = CreateSolidBrush(RGB(36, 36, 38));
 
     if (RegisterClassExW(&windowClass) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
         return false;
@@ -332,9 +337,7 @@ bool AppController::createMainWindow() {
     }
     DragAcceptFiles(m_window, TRUE);
 
-    const HRGN roundedRegion = CreateRoundRectRgn(
-        0, 0, kWindowWidth + 1, kWindowHeight + 1, 36, 36);
-    SetWindowRgn(m_window, roundedRegion, TRUE);
+    dockWindowToBottom();
     return true;
 }
 
@@ -350,10 +353,12 @@ void AppController::dockWindowToBottom() {
     if (m_window == nullptr) {
         return;
     }
-
     POINT cursor{};
     GetCursorPos(&cursor);
-    const HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+    placeWindow(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), nullptr, SWP_NOACTIVATE);
+}
+
+void AppController::placeWindow(HMONITOR monitor, const POINT* topLeft, UINT flags) {
     MONITORINFO monitorInfo{};
     monitorInfo.cbSize = sizeof(monitorInfo);
     if (monitor == nullptr || !GetMonitorInfoW(monitor, &monitorInfo)) {
@@ -361,16 +366,36 @@ void AppController::dockWindowToBottom() {
     }
 
     const RECT workArea = monitorInfo.rcWork;
-    const int left = std::max(workArea.left + 10, workArea.right - kWindowWidth - 18);
-    const int top = std::max(workArea.top + 10, workArea.bottom - kWindowHeight - 14);
+    UINT dpiX = USER_DEFAULT_SCREEN_DPI;
+    UINT dpiY = USER_DEFAULT_SCREEN_DPI;
+    GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY);
+    const double scale = std::max(0.5, std::min({
+        static_cast<double>(dpiX) / USER_DEFAULT_SCREEN_DPI,
+        static_cast<double>(workArea.right - workArea.left - 28) / kWindowWidth,
+        static_cast<double>(workArea.bottom - workArea.top - 24) / kWindowHeight,
+    }));
+    const int width = static_cast<int>(std::lround(kWindowWidth * scale));
+    const int height = static_cast<int>(std::lround(kWindowHeight * scale));
+    const int left = topLeft != nullptr
+        ? topLeft->x
+        : std::max(static_cast<int>(workArea.left) + 10, static_cast<int>(workArea.right) - width - 18);
+    const int top = topLeft != nullptr
+        ? topLeft->y
+        : std::max(static_cast<int>(workArea.top) + 10, static_cast<int>(workArea.bottom) - height - 14);
+
+    // Moving to a monitor with another DPI sends WM_DPICHANGED from inside SetWindowPos.
+    m_placingWindow = true;
     SetWindowPos(
-        m_window,
-        m_alwaysOnTop ? HWND_TOPMOST : HWND_TOP,
-        left,
-        top,
-        kWindowWidth,
-        kWindowHeight,
-        SWP_NOACTIVATE);
+        m_window, m_alwaysOnTop ? HWND_TOPMOST : HWND_TOP, left, top, width, height, flags);
+    m_placingWindow = false;
+
+    if (scale != m_uiScale) {
+        m_uiScale = scale;
+        const int corner = static_cast<int>(std::lround(36 * scale));
+        SetWindowRgn(
+            m_window, CreateRoundRectRgn(0, 0, width + 1, height + 1, corner, corner), TRUE);
+        m_webView.setScale(scale);
+    }
 }
 
 void AppController::showMainWindow() {
@@ -732,34 +757,33 @@ void AppController::handleDroppedFiles(HDROP dropHandle) {
     if (dropHandle == nullptr) {
         return;
     }
+    std::vector<std::wstring> paths;
     const UINT count = DragQueryFileW(dropHandle, 0xffffffff, nullptr, 0);
-    if (count != 1) {
-        DragFinish(dropHandle);
-        {
-            std::scoped_lock lock(m_transcriptionMutex);
-            m_transcription.status = count == 0
-                ? L"Nenhum arquivo foi recebido."
-                : L"Solte um vídeo por vez para transcrevê-lo.";
-        }
-        syncInterface();
-        return;
+    for (UINT index = 0; index < count; ++index) {
+        const UINT characterCount = DragQueryFileW(dropHandle, index, nullptr, 0);
+        std::wstring path(static_cast<std::size_t>(characterCount) + 1, L'\0');
+        DragQueryFileW(dropHandle, index, path.data(), characterCount + 1);
+        path.resize(characterCount);
+        paths.push_back(std::move(path));
     }
-
-    const UINT characterCount = DragQueryFileW(dropHandle, 0, nullptr, 0);
-    std::wstring droppedPath(static_cast<std::size_t>(characterCount) + 1, L'\0');
-    DragQueryFileW(dropHandle, 0, droppedPath.data(), characterCount + 1);
-    droppedPath.resize(characterCount);
     DragFinish(dropHandle);
+    acceptDroppedVideo(paths);
+}
 
-    const std::filesystem::path path(droppedPath);
-    std::error_code pathError;
-    if (!isSupportedVideoPath(path) || !std::filesystem::is_regular_file(path, pathError) || pathError) {
-        {
-            std::scoped_lock lock(m_transcriptionMutex);
-            m_transcription.status = L"Esse arquivo não parece ser um vídeo compatível.";
+void AppController::acceptDroppedVideo(const std::vector<std::wstring>& paths) {
+    std::wstring problem;
+    std::filesystem::path path;
+    if (paths.size() != 1) {
+        problem = paths.empty()
+            ? L"Nenhum arquivo foi recebido."
+            : L"Solte um vídeo por vez para transcrevê-lo.";
+    } else {
+        path = paths.front();
+        std::error_code pathError;
+        if (!isSupportedVideoPath(path) ||
+            !std::filesystem::is_regular_file(path, pathError) || pathError) {
+            problem = L"Esse arquivo não parece ser um vídeo compatível.";
         }
-        syncInterface();
-        return;
     }
 
     {
@@ -767,13 +791,17 @@ void AppController::handleDroppedFiles(HDROP dropHandle) {
         if (m_transcription.busy) {
             return;
         }
-        m_transcription.videoPath = path;
-        m_transcription.videoName = path.filename().wstring();
-        m_transcription.segments.clear();
-        m_transcription.progress = 0;
-        m_transcription.status = m_transcription.modelReady
-            ? L"Vídeo escolhido. Você já pode iniciar a transcrição."
-            : L"Vídeo escolhido. Baixe o Whisper para habilitar a transcrição.";
+        if (!problem.empty()) {
+            m_transcription.status = problem;
+        } else {
+            m_transcription.videoPath = path;
+            m_transcription.videoName = path.filename().wstring();
+            m_transcription.segments.clear();
+            m_transcription.progress = 0;
+            m_transcription.status = m_transcription.modelReady
+                ? L"Vídeo escolhido. Você já pode iniciar a transcrição."
+                : L"Vídeo escolhido. Baixe o Whisper para habilitar a transcrição.";
+        }
     }
     syncInterface();
 }
@@ -1258,12 +1286,22 @@ void AppController::syncInterface() {
     }
     segmentsJson += L"]";
     const auto& modelInfo = transcription::modelPresentation(transcriptionState.model);
+    std::wstring readyModelsJson = L"[";
+    for (const auto model :
+        {transcription::Model::Tiny, transcription::Model::Base, transcription::Model::Small}) {
+        if (transcription::modelAvailable(model)) {
+            readyModelsJson += (readyModelsJson.size() > 1 ? L",\"" : L"\"") +
+                std::wstring(transcription::modelPresentation(model).id) + L"\"";
+        }
+    }
+    readyModelsJson += L"]";
     const std::wstring transcriptionJson =
         L"{modelId:\"" + std::wstring(modelInfo.id) + L"\",modelName:\"" +
         std::wstring(modelInfo.name) + L"\",modelQuality:\"" +
         std::wstring(modelInfo.quality) + L"\",modelSize:\"" +
         std::wstring(modelInfo.diskSize) + L"\",modelReady:" +
         std::wstring(jsonBoolean(transcriptionState.modelReady)) +
+        L",readyModels:" + readyModelsJson +
         L",busy:" + jsonBoolean(transcriptionState.busy) +
         L",progress:" + std::to_wstring(transcriptionState.progress) +
         L",status:\"" + escapeJavaScriptString(transcriptionState.status) +
@@ -1487,6 +1525,10 @@ void AppController::startRecording(HWND selectedWindow) {
         m_tray.showBalloon(L"Fast Record", result.message, NIIF_WARNING);
     }
     syncInterface();
+    if (!result.success) {
+        m_webView.executeScript(L"window.fastRecord&&window.fastRecord.showStartError(\"" +
+            escapeJavaScriptString(result.message) + L"\");");
+    }
 }
 
 void AppController::togglePause() {
@@ -1746,10 +1788,14 @@ void AppController::refreshRecordings() {
         } else {
             output << std::max<std::uintmax_t>(1, bytes / 1024ull) << L" KB";
         }
-        return output.str();
+        std::wstring text = output.str();
+        std::replace(text.begin(), text.end(), L'.', L',');
+        return text;
     };
 
-    const auto formatTime = [](const std::filesystem::path& path) {
+    SYSTEMTIME today{};
+    GetLocalTime(&today);
+    const auto formatTime = [&today](const std::filesystem::path& path) {
         WIN32_FILE_ATTRIBUTE_DATA attributes{};
         if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes)) {
             return std::wstring(L"Data desconhecida");
@@ -1762,14 +1808,21 @@ void AppController::refreshRecordings() {
             return std::wstring(L"Data desconhecida");
         }
 
+        constexpr std::array<const wchar_t*, 12> months{
+            L"jan", L"fev", L"mar", L"abr", L"mai", L"jun",
+            L"jul", L"ago", L"set", L"out", L"nov", L"dez",
+        };
+        const std::wstring year = systemTime.wYear == today.wYear
+            ? std::wstring{}
+            : L" " + std::to_wstring(systemTime.wYear);
         wchar_t formatted[64]{};
         swprintf_s(
             formatted,
             _countof(formatted),
-            L"%02u/%02u/%04u · %02u:%02u",
+            L"%u %s%s, %02u:%02u",
             static_cast<unsigned>(systemTime.wDay),
-            static_cast<unsigned>(systemTime.wMonth),
-            static_cast<unsigned>(systemTime.wYear),
+            months[std::clamp<unsigned>(systemTime.wMonth, 1u, 12u) - 1u],
+            year.c_str(),
             static_cast<unsigned>(systemTime.wHour),
             static_cast<unsigned>(systemTime.wMinute));
         return std::wstring(formatted);
@@ -1784,7 +1837,7 @@ void AppController::refreshRecordings() {
         const auto remainder = seconds % 60;
         wchar_t formatted[24]{};
         if (hours > 0) {
-            swprintf_s(formatted, _countof(formatted), L"%02llu:%02llu:%02llu", hours, minutes, remainder);
+            swprintf_s(formatted, _countof(formatted), L"%llu:%02llu:%02llu", hours, minutes, remainder);
         } else {
             swprintf_s(formatted, _countof(formatted), L"%02llu:%02llu", minutes, remainder);
         }
@@ -1909,6 +1962,14 @@ LRESULT AppController::handleMessage(
             ShowWindow(hwnd, SW_HIDE);
         } else {
             m_webView.resize();
+        }
+        return 0;
+    case WM_DPICHANGED:
+        if (!m_placingWindow) {
+            const auto* suggested = reinterpret_cast<const RECT*>(lParam);
+            const POINT topLeft{suggested->left, suggested->top};
+            placeWindow(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &topLeft,
+                SWP_NOACTIVATE | SWP_NOZORDER);
         }
         return 0;
     case WM_DISPLAYCHANGE:

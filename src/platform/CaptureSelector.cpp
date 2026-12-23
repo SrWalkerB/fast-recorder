@@ -2,12 +2,14 @@
 
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 #include <wincodec.h>
 #include <windowsx.h>
 #include <wincrypt.h>
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cwctype>
 #include <filesystem>
@@ -17,6 +19,7 @@
 
 #pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "shcore.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
 namespace fastrecord::platform {
@@ -26,17 +29,6 @@ namespace {
 constexpr wchar_t kRegionPickerClass[] = L"FastRecord.CaptureRegionPicker";
 using Microsoft::WRL::ComPtr;
 constexpr UINT kIconPixels = 32;
-
-struct RegionPickerState {
-    HWND owner{};
-    HWND overlay{};
-    RECT monitorRect{};
-    POINT start{};
-    POINT current{};
-    RECT selected{};
-    bool dragging{false};
-    bool accepted{false};
-};
 
 std::wstring fileDescription(const std::wstring& path) {
     DWORD ignored = 0;
@@ -217,6 +209,71 @@ BOOL CALLBACK collectWindow(HWND window, LPARAM parameter) {
     return TRUE;
 }
 
+// Everything the region overlay draws goes through a premultiplied BGRA bitmap
+// pushed with UpdateLayeredWindow, so the screen stays visible (dimmed) while
+// the selected area is shown untouched and the labels are fully opaque.
+constexpr std::uint32_t premultiplied(int red, int green, int blue, int alpha) {
+    const auto channel = [alpha](int value) {
+        return static_cast<std::uint32_t>((value * alpha + 127) / 255);
+    };
+    return (static_cast<std::uint32_t>(alpha) << 24) | (channel(red) << 16) |
+        (channel(green) << 8) | channel(blue);
+}
+
+constexpr std::uint32_t kOverlayDim = premultiplied(6, 7, 10, 163);
+// Not fully transparent: the overlay must keep receiving the mouse there.
+constexpr std::uint32_t kOverlayClear = premultiplied(0, 0, 0, 1);
+constexpr std::uint32_t kPanelPixel = premultiplied(67, 67, 71, 255);
+constexpr COLORREF kPanelText = RGB(255, 255, 255);
+constexpr COLORREF kPanelSecondaryText = RGB(226, 226, 230);
+constexpr std::uint32_t kPanelDividerPixel = premultiplied(142, 142, 148, 255);
+constexpr COLORREF kSelectionError = RGB(255, 176, 102);
+constexpr int kMinimumRegionSize = 16;
+
+struct RegionPickerState {
+    RegionPickerState() = default;
+    RegionPickerState(const RegionPickerState&) = delete;
+    RegionPickerState& operator=(const RegionPickerState&) = delete;
+    ~RegionPickerState() {
+        if (dc != nullptr) {
+            SelectObject(dc, previousBitmap);
+            DeleteDC(dc);
+        }
+        for (const HGDIOBJ object : {static_cast<HGDIOBJ>(bitmap), static_cast<HGDIOBJ>(textFont),
+                 static_cast<HGDIOBJ>(strongFont)}) {
+            if (object != nullptr) {
+                DeleteObject(object);
+            }
+        }
+        if (cursor != nullptr) {
+            DestroyCursor(cursor);
+        }
+    }
+
+    HWND overlay{};
+    RECT monitorRect{};
+    int width{};
+    int height{};
+    float scale{1.0F};
+    HDC dc{};
+    HBITMAP bitmap{};
+    HGDIOBJ previousBitmap{};
+    std::uint32_t* pixels{};
+    HFONT textFont{};
+    HFONT strongFont{};
+    HCURSOR cursor{};
+    // Area painted over the plain dimmed background by the last frame.
+    RECT painted{};
+    POINT start{};
+    POINT current{};
+    RECT selected{};
+    bool dragging{false};
+    bool tooSmall{false};
+    bool accepted{false};
+
+    int scaled(float value) const { return static_cast<int>(std::lround(value * scale)); }
+};
+
 RECT normalizedRect(POINT first, POINT second) {
     return RECT{
         std::min(first.x, second.x),
@@ -224,6 +281,269 @@ RECT normalizedRect(POINT first, POINT second) {
         std::max(first.x, second.x),
         std::max(first.y, second.y),
     };
+}
+
+void fillOverlay(RegionPickerState& state, RECT area, std::uint32_t color) {
+    const RECT bounds{0, 0, state.width, state.height};
+    RECT visible{};
+    if (!IntersectRect(&visible, &area, &bounds)) {
+        return;
+    }
+    for (LONG y = visible.top; y < visible.bottom; ++y) {
+        std::uint32_t* row = state.pixels + static_cast<std::size_t>(y) * state.width;
+        std::fill(row + visible.left, row + visible.right, color);
+    }
+}
+
+void markPainted(RegionPickerState& state, const RECT& area) {
+    UnionRect(&state.painted, &state.painted, &area);
+}
+
+// Opaque rounded box with antialiased corners over whatever is underneath.
+void drawPanel(RegionPickerState& state, const RECT& panel, float radius) {
+    for (LONG y = std::max(panel.top, 0L); y < std::min<LONG>(panel.bottom, state.height); ++y) {
+        for (LONG x = std::max(panel.left, 0L); x < std::min<LONG>(panel.right, state.width); ++x) {
+            const float px = x + 0.5F;
+            const float py = y + 0.5F;
+            const float dx = std::max({panel.left + radius - px, px - (panel.right - radius), 0.0F});
+            const float dy = std::max({panel.top + radius - py, py - (panel.bottom - radius), 0.0F});
+            const float coverage = std::clamp(radius + 0.5F - std::hypot(dx, dy), 0.0F, 1.0F);
+            if (coverage <= 0.0F) {
+                continue;
+            }
+            std::uint32_t& pixel = state.pixels[static_cast<std::size_t>(y) * state.width + x];
+            const auto blend = [&](int shift) {
+                const float source = static_cast<float>((kPanelPixel >> shift) & 0xFFu);
+                const float under = static_cast<float>((pixel >> shift) & 0xFFu);
+                return static_cast<std::uint32_t>(
+                    std::lround(source * coverage + under * (1.0F - coverage))) << shift;
+            };
+            pixel = blend(24) | blend(16) | blend(8) | blend(0);
+        }
+    }
+    markPainted(state, panel);
+}
+
+SIZE measureText(RegionPickerState& state, HFONT font, const std::wstring& text) {
+    SIZE size{};
+    SelectObject(state.dc, font);
+    GetTextExtentPoint32W(state.dc, text.c_str(), static_cast<int>(text.size()), &size);
+    return size;
+}
+
+// GDI text clears the alpha of the pixels it touches, so it is put back after.
+void drawPanelText(
+    RegionPickerState& state, HFONT font, COLORREF color, RECT area, const std::wstring& text) {
+    SelectObject(state.dc, font);
+    SetBkMode(state.dc, TRANSPARENT);
+    SetTextColor(state.dc, color);
+    DrawTextW(state.dc, text.c_str(), static_cast<int>(text.size()), &area,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
+    GdiFlush();
+    const RECT bounds{0, 0, state.width, state.height};
+    RECT visible{};
+    if (!IntersectRect(&visible, &area, &bounds)) {
+        return;
+    }
+    for (LONG y = visible.top; y < visible.bottom; ++y) {
+        std::uint32_t* row = state.pixels + static_cast<std::size_t>(y) * state.width;
+        for (LONG x = visible.left; x < visible.right; ++x) {
+            row[x] |= 0xFF000000u;
+        }
+    }
+}
+
+// Returns the box it drew so callers can stack the next one.
+RECT drawLabel(RegionPickerState& state, int left, int top, COLORREF color, const std::wstring& text) {
+    const SIZE size = measureText(state, state.strongFont, text);
+    const int horizontal = state.scaled(14);
+    const int width = size.cx + 2 * horizontal;
+    const int height = size.cy + 2 * state.scaled(8);
+    left = std::clamp(left, 0, std::max(0, state.width - width));
+    top = std::clamp(top, 0, std::max(0, state.height - height));
+    const RECT panel{left, top, left + width, top + height};
+    drawPanel(state, panel, static_cast<float>(state.scaled(10)));
+    drawPanelText(state, state.strongFont, color,
+        RECT{panel.left + horizontal, panel.top, panel.right - horizontal, panel.bottom}, text);
+    return panel;
+}
+
+void drawInstruction(RegionPickerState& state, bool atTop) {
+    const std::wstring instruction = L"Arraste para selecionar a região";
+    const std::wstring cancel = L"ESC cancela";
+    const SIZE instructionSize = measureText(state, state.strongFont, instruction);
+    const SIZE cancelSize = measureText(state, state.textFont, cancel);
+    const int padding = state.scaled(26);
+    const int gap = state.scaled(18);
+    const int divider = std::max(1, state.scaled(1));
+    const int width = 2 * padding + instructionSize.cx + 2 * gap + divider + cancelSize.cx;
+    const int height = state.scaled(60);
+    const int left = (state.width - width) / 2;
+    const int top = atTop ? state.scaled(48) : (state.height - height) / 2;
+    const RECT panel{left, top, left + width, top + height};
+    drawPanel(state, panel, static_cast<float>(state.scaled(14)));
+
+    int x = left + padding;
+    drawPanelText(state, state.strongFont, kPanelText,
+        RECT{x, top, x + instructionSize.cx, top + height}, instruction);
+    x += instructionSize.cx + gap;
+    const int dividerInset = (height - state.scaled(24)) / 2;
+    fillOverlay(state, RECT{x, top + dividerInset, x + divider, top + height - dividerInset},
+        kPanelDividerPixel);
+    x += divider + gap;
+    drawPanelText(state, state.textFont, kPanelSecondaryText,
+        RECT{x, top, x + cancelSize.cx, top + height}, cancel);
+}
+
+void renderOverlay(RegionPickerState& state, bool everything) {
+    const RECT previous = everything ? RECT{0, 0, state.width, state.height} : state.painted;
+    fillOverlay(state, previous, kOverlayDim);
+    state.painted = RECT{};
+
+    if (state.dragging || state.tooSmall) {
+        const RECT selection = normalizedRect(state.start, state.current);
+        const int border = std::max(2, state.scaled(2));
+        RECT frame = selection;
+        InflateRect(&frame, border, border);
+        const COLORREF color = state.tooSmall ? kSelectionError : kPanelText;
+        fillOverlay(state, frame,
+            premultiplied(GetRValue(color), GetGValue(color), GetBValue(color), 255));
+        fillOverlay(state, selection, kOverlayClear);
+        markPainted(state, frame);
+
+        const std::wstring size = std::to_wstring(selection.right - selection.left) + L" × " +
+            std::to_wstring(selection.bottom - selection.top);
+        const int gap = state.scaled(14);
+        const int labelHeight =
+            measureText(state, state.strongFont, size).cy + 2 * state.scaled(8);
+        const bool fitsBelow = selection.bottom + gap + labelHeight <= state.height;
+        const bool fitsAbove = selection.top - gap - labelHeight >= 0;
+        if (state.tooSmall) {
+            const std::wstring error = L"A região precisa ter pelo menos 16×16 pixels.";
+            const int below = selection.bottom + gap;
+            const int above = selection.top - gap - labelHeight;
+            // One label on each side, or both stacked where there is room.
+            const int errorTop = fitsBelow ? below : above;
+            const int sizeTop = !fitsBelow ? above - gap / 2 - labelHeight
+                : fitsAbove                ? above
+                                           : below + labelHeight + gap / 2;
+            drawLabel(state, selection.left, errorTop, kSelectionError, error);
+            drawLabel(state, selection.left, sizeTop, kPanelText, size);
+        } else {
+            const int top = fitsBelow ? selection.bottom + gap
+                : fitsAbove          ? selection.top - gap - labelHeight
+                                     : selection.bottom - gap - labelHeight;
+            drawLabel(state, selection.left + (fitsBelow || fitsAbove ? 0 : gap), top, kPanelText, size);
+        }
+        drawInstruction(state, true);
+    } else {
+        drawInstruction(state, false);
+    }
+
+    RECT dirty{};
+    UnionRect(&dirty, &previous, &state.painted);
+    const RECT bounds{0, 0, state.width, state.height};
+    IntersectRect(&dirty, &dirty, &bounds);
+    POINT position{state.monitorRect.left, state.monitorRect.top};
+    POINT origin{};
+    SIZE size{state.width, state.height};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    UPDATELAYEREDWINDOWINFO info{};
+    info.cbSize = sizeof(info);
+    info.pptDst = &position;
+    info.psize = &size;
+    info.hdcSrc = state.dc;
+    info.pptSrc = &origin;
+    info.pblend = &blend;
+    info.dwFlags = ULW_ALPHA;
+    info.prcDirty = everything ? nullptr : &dirty;
+    UpdateLayeredWindowIndirect(state.overlay, &info);
+}
+
+// White cross with a dark outline: readable over any screen content.
+HCURSOR createCrossCursor(float scale) {
+    const int size = std::clamp(static_cast<int>(std::lround(28 * scale)), 28, 96);
+    BITMAPINFO description{};
+    description.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    description.bmiHeader.biWidth = size;
+    description.bmiHeader.biHeight = -size;
+    description.bmiHeader.biPlanes = 1;
+    description.bmiHeader.biBitCount = 32;
+    description.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    const HBITMAP color = CreateDIBSection(nullptr, &description, DIB_RGB_COLORS, &bits, nullptr, 0);
+    const std::vector<std::uint8_t> maskBits(static_cast<std::size_t>((size + 15) / 16) * 2 * size, 0xFF);
+    const HBITMAP mask = CreateBitmap(size, size, 1, 1, maskBits.data());
+    HCURSOR cursor = nullptr;
+    if (color != nullptr && bits != nullptr && mask != nullptr) {
+        auto* pixels = static_cast<std::uint32_t*>(bits);
+        const int center = size / 2;
+        const int white = std::max(1, static_cast<int>(std::lround(scale)));
+        const int dark = white + std::max(1, static_cast<int>(std::lround(1.5F * scale)));
+        const int margin = std::max(1, size / 14);
+        const auto arm = [&](int half, int inset, std::uint32_t value) {
+            for (int along = inset; along < size - inset; ++along) {
+                for (int across = center - half; across < center + half; ++across) {
+                    pixels[along * size + across] = value;
+                    pixels[across * size + along] = value;
+                }
+            }
+        };
+        std::fill(pixels, pixels + static_cast<std::size_t>(size) * size, 0u);
+        arm(dark, 0, 0xFF14161Cu);
+        arm(white, margin, 0xFFFFFFFFu);
+        ICONINFO info{};
+        info.fIcon = FALSE;
+        info.xHotspot = static_cast<DWORD>(center);
+        info.yHotspot = static_cast<DWORD>(center);
+        info.hbmColor = color;
+        info.hbmMask = mask;
+        cursor = CreateIconIndirect(&info);
+    }
+    if (color != nullptr) {
+        DeleteObject(color);
+    }
+    if (mask != nullptr) {
+        DeleteObject(mask);
+    }
+    return cursor;
+}
+
+bool prepareOverlay(RegionPickerState& state, HMONITOR monitor) {
+    state.width = state.monitorRect.right - state.monitorRect.left;
+    state.height = state.monitorRect.bottom - state.monitorRect.top;
+    UINT dpiX = USER_DEFAULT_SCREEN_DPI;
+    UINT dpiY = USER_DEFAULT_SCREEN_DPI;
+    if (SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY))) {
+        state.scale = static_cast<float>(dpiX) / USER_DEFAULT_SCREEN_DPI;
+    }
+
+    BITMAPINFO description{};
+    description.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    description.bmiHeader.biWidth = state.width;
+    description.bmiHeader.biHeight = -state.height;
+    description.bmiHeader.biPlanes = 1;
+    description.bmiHeader.biBitCount = 32;
+    description.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    state.dc = CreateCompatibleDC(nullptr);
+    state.bitmap = CreateDIBSection(nullptr, &description, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (state.dc == nullptr || state.bitmap == nullptr || bits == nullptr) {
+        return false;
+    }
+    state.pixels = static_cast<std::uint32_t*>(bits);
+    state.previousBitmap = SelectObject(state.dc, state.bitmap);
+
+    // Grayscale antialiasing: ClearType would assume an opaque background.
+    const auto font = [&state](int weight) {
+        return CreateFontW(-state.scaled(20), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS,
+            L"Segoe UI");
+    };
+    state.textFont = font(FW_NORMAL);
+    state.strongFont = font(FW_SEMIBOLD);
+    state.cursor = createCrossCursor(state.scale);
+    return state.textFont != nullptr && state.strongFont != nullptr;
 }
 
 LRESULT CALLBACK regionPickerProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -236,50 +556,20 @@ LRESULT CALLBACK regionPickerProcedure(HWND window, UINT message, WPARAM wParam,
     }
 
     switch (message) {
-    case WM_PAINT: {
-        PAINTSTRUCT paint{};
-        const HDC dc = BeginPaint(window, &paint);
-        RECT client{};
-        GetClientRect(window, &client);
-        HBRUSH background = CreateSolidBrush(RGB(8, 10, 14));
-        FillRect(dc, &client, background);
-        DeleteObject(background);
-
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(245, 246, 248));
-        RECT instruction{20, 18, client.right - 20, 44};
-        DrawTextW(dc, L"Arraste para selecionar a região  •  ESC cancela", -1,
-            &instruction, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
-
-        if (state != nullptr && state->dragging) {
-            const RECT selection = normalizedRect(state->start, state->current);
-            HBRUSH fill = CreateSolidBrush(RGB(255, 59, 69));
-            FillRect(dc, &selection, fill);
-            DeleteObject(fill);
-            HPEN border = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
-            const HGDIOBJ oldPen = SelectObject(dc, border);
-            const HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
-            Rectangle(dc, selection.left, selection.top, selection.right, selection.bottom);
-            SelectObject(dc, oldBrush);
-            SelectObject(dc, oldPen);
-            DeleteObject(border);
-        }
-        EndPaint(window, &paint);
-        return 0;
-    }
     case WM_LBUTTONDOWN:
         if (state != nullptr) {
             state->start = POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             state->current = state->start;
             state->dragging = true;
+            state->tooSmall = false;
             SetCapture(window);
-            InvalidateRect(window, nullptr, FALSE);
+            renderOverlay(*state, false);
         }
         return 0;
     case WM_MOUSEMOVE:
         if (state != nullptr && state->dragging) {
             state->current = POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            InvalidateRect(window, nullptr, FALSE);
+            renderOverlay(*state, false);
         }
         return 0;
     case WM_LBUTTONUP:
@@ -288,11 +578,10 @@ LRESULT CALLBACK regionPickerProcedure(HWND window, UINT message, WPARAM wParam,
             state->dragging = false;
             ReleaseCapture();
             const RECT clientSelection = normalizedRect(state->start, state->current);
-            if (clientSelection.right - clientSelection.left < 16 ||
-                clientSelection.bottom - clientSelection.top < 16) {
-                MessageBoxW(window, L"A região precisa ter pelo menos 16×16 pixels.",
-                    L"Fast Record", MB_OK | MB_ICONINFORMATION);
-                InvalidateRect(window, nullptr, FALSE);
+            if (clientSelection.right - clientSelection.left < kMinimumRegionSize ||
+                clientSelection.bottom - clientSelection.top < kMinimumRegionSize) {
+                state->tooSmall = true;
+                renderOverlay(*state, false);
                 return 0;
             }
 
@@ -316,7 +605,9 @@ LRESULT CALLBACK regionPickerProcedure(HWND window, UINT message, WPARAM wParam,
         }
         return 0;
     case WM_SETCURSOR:
-        SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+        SetCursor(state != nullptr && state->cursor != nullptr
+                ? state->cursor
+                : LoadCursorW(nullptr, IDC_CROSS));
         return TRUE;
     case WM_CLOSE:
         DestroyWindow(window);
@@ -413,8 +704,10 @@ bool chooseCaptureRegion(HWND owner, HMONITOR monitor, RECT& region) {
     }
 
     RegionPickerState state;
-    state.owner = owner;
     state.monitorRect = monitorInfo.rcMonitor;
+    if (!prepareOverlay(state, monitor)) {
+        return false;
+    }
     if (owner != nullptr) {
         EnableWindow(owner, FALSE);
     }
@@ -436,9 +729,8 @@ bool chooseCaptureRegion(HWND owner, HMONITOR monitor, RECT& region) {
         return false;
     }
 
-    SetLayeredWindowAttributes(overlay, 0, 92, LWA_ALPHA);
+    renderOverlay(state, true);
     ShowWindow(overlay, SW_SHOWNORMAL);
-    UpdateWindow(overlay);
     SetForegroundWindow(overlay);
     SetFocus(overlay);
 

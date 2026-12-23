@@ -583,8 +583,13 @@ void testTrayPulseFrames() {
 
         if (allFramesCreated) {
             const auto core = centerPixel(trayFrames[4], size);
-            expect(core[0] > 200 && core[1] < 100 && core[2] < 100,
-                L"o centro do ícone de gravação é vermelho forte");
+            expect(core[0] > 240 && core[1] > 240 && core[2] > 240,
+                L"o centro do ícone de gravação é o ponto branco");
+            const std::size_t ring =
+                (static_cast<std::size_t>(size / 2) * size + size / 8) * 4;
+            expect(trayFrames[4][ring + 2] > 200 && trayFrames[4][ring + 1] < 100 &&
+                    trayFrames[4][ring] < 100,
+                L"o disco do ícone de gravação é vermelho forte");
             expect(countDifferentPixels(trayFrames[0], trayFrames[4]) >=
                     static_cast<std::size_t>(size),
                 L"a pulsação muda de forma visível no tamanho da bandeja");
@@ -830,7 +835,7 @@ void testUiContract() {
         L"id=\"bitrate\"",
         L"id=\"startWithWindows\"",
         L"data-tab=\"files\"",
-        L"data-tab=\"actions\"",
+        L"data-tab=\"transcription\"",
         L"data-tab=\"settings\"",
         L"send('record')",
         L"send('pause')",
@@ -842,14 +847,14 @@ void testUiContract() {
         L"open-recording:",
         L"show-recording:",
         L"elapsedSeconds",
-        L"AV1 · menor tamanho",
-        L"120 FPS",
+        L"'AV1','Menor tamanho'",
+        L"['120','120']",
         L"QSV · Intel",
         L"id=\"updateStatus\"",
         L"id=\"updateAction\"",
         L"check-updates",
         L"download-update",
-        L"has-update",
+        L"id=\"updateDot\"",
     };
 
     for (const auto* fragment : requiredFragments) {
@@ -860,8 +865,16 @@ void testUiContract() {
             page.find(L"class=\"shortcut\"") == std::wstring::npos &&
             page.find(L"class=\"hotkey\"") == std::wstring::npos,
         L"a interface não anuncia atalhos de teclado para gravação");
-    expect(page.find(L"Gravação rápida") == std::wstring::npos,
-        L"a aba de ações rápidas não oferece gravação por atalho");
+    expect(page.find(L"https://fonts") == std::wstring::npos &&
+            page.find(L"src=\"http") == std::wstring::npos,
+        L"a interface não depende da internet para aparecer");
+    expect(page.find(L"id=\"dockError\"") != std::wstring::npos &&
+            page.find(L"showStartError") != std::wstring::npos,
+        L"a interface avisa quando a gravação não inicia");
+    expect(page.find(L"id=\"windowPicker\"") != std::wstring::npos &&
+            page.find(L"record-window:") != std::wstring::npos &&
+            page.find(L"window-picker-cancel") != std::wstring::npos,
+        L"a interface permite escolher e cancelar a janela gravada");
     expect(page.find(L"data-tab=\"transcription\"") != std::wstring::npos &&
             page.find(L"id=\"videoDrop\"") != std::wstring::npos,
         L"a interface oferece a aba de transcrição com área para soltar vídeos");
@@ -874,14 +887,10 @@ void testUiContract() {
         L"a qualidade da transcrição oferece Tiny, Base e Small");
     expect(page.find(L"send('transcription-model:'+value)") != std::wstring::npos,
         L"a escolha de modelo envia o identificador ao app");
-    expect(page.find(L"positionTranscriptionModelMenu") != std::wstring::npos &&
-            page.find(L"content.style.overflow='visible'") != std::wstring::npos &&
-            page.find(L"root.classList.toggle('dropup',openUp)") != std::wstring::npos,
-        L"o seletor de qualidade muda de lado para permanecer visível na janela");
     expect(page.find(L"start-transcription") != std::wstring::npos &&
             page.find(L"cancel-transcription") != std::wstring::npos,
         L"a interface permite iniciar e cancelar a transcrição");
-    expect(page.find(L"transcriptionBrowse.disabled=busy") != std::wstring::npos,
+    expect(page.find(L"$('transcriptionChange').hidden=busy") != std::wstring::npos,
         L"a interface bloqueia a troca de vídeo durante o processamento");
     expect(page.find(L"save-transcript-srt") != std::wstring::npos &&
             page.find(L"copy-transcript") != std::wstring::npos,
