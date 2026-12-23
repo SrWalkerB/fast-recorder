@@ -63,6 +63,7 @@ private:
     std::string describeEngine() const;
     void refreshRecordings();
     void openRecordingsFolder();
+    GdkAppLaunchContext* launchContext() const;
     void openRecording(const std::string& path, bool reveal);
 
     void chooseVideo();

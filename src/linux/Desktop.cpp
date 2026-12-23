@@ -6,8 +6,10 @@
 #include <array>
 #include <cctype>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <system_error>
+#include <utility>
 
 namespace fastrecord::linux_desktop {
 
@@ -225,35 +227,105 @@ std::string formatDate(std::int64_t unixTime) {
     return text;
 }
 
-void openPath(const std::filesystem::path& path) {
-    if (gchar* uri = g_filename_to_uri(path.c_str(), nullptr, nullptr)) {
-        g_app_info_launch_default_for_uri_async(uri, nullptr, nullptr, nullptr, nullptr);
-        g_free(uri);
+namespace {
+
+constexpr int kLaunchTimeoutMilliseconds = 5000;
+
+// Shared by the launch and its timeout; whichever comes last frees it.
+struct Launch {
+    std::function<void()> onFailure;
+    guint timeout{0};
+    bool finished{false};
+};
+
+struct Reveal {
+    std::filesystem::path folder;
+    GAppLaunchContext* context;
+    std::function<void()> onFailure;
+};
+
+} // namespace
+
+void openPath(
+    const std::filesystem::path& path, GAppLaunchContext* context,
+    std::function<void()> onFailure) {
+    gchar* uri = g_filename_to_uri(path.c_str(), nullptr, nullptr);
+    if (uri == nullptr) {
+        onFailure();
+        return;
     }
+    // A frozen app holds the reply for 25 seconds, too long without feedback.
+    auto* launch = new Launch{std::move(onFailure)};
+    launch->timeout = g_timeout_add(
+        kLaunchTimeoutMilliseconds,
+        [](gpointer data) -> gboolean {
+            auto* pending = static_cast<Launch*>(data);
+            pending->timeout = 0;
+            pending->onFailure();
+            return G_SOURCE_REMOVE;
+        },
+        launch);
+    g_app_info_launch_default_for_uri_async(
+        uri, context, nullptr,
+        [](GObject*, GAsyncResult* result, gpointer data) {
+            const std::unique_ptr<Launch> done(static_cast<Launch*>(data));
+            const bool opened = g_app_info_launch_default_for_uri_finish(result, nullptr) != FALSE;
+            if (done->timeout == 0) {
+                return;
+            }
+            g_source_remove(done->timeout);
+            if (!opened) {
+                done->onFailure();
+            }
+        },
+        launch);
+    g_free(uri);
 }
 
-void revealFile(const std::filesystem::path& file) {
+void revealFile(
+    const std::filesystem::path& file, GAppLaunchContext* context,
+    std::function<void()> onFailure) {
     GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
     gchar* uri = g_filename_to_uri(file.c_str(), nullptr, nullptr);
-    if (bus != nullptr && uri != nullptr) {
+    if (bus == nullptr || uri == nullptr) {
+        onFailure();
+    } else {
+        gchar* token = nullptr;
+        if (GAppInfo* manager = g_app_info_get_default_for_type("inode/directory", FALSE)) {
+            if (context != nullptr) {
+                token = g_app_launch_context_get_startup_notify_id(context, manager, nullptr);
+            }
+            g_object_unref(manager);
+        }
         const gchar* uris[]{uri, nullptr};
-        auto* folder = new std::filesystem::path(file.parent_path());
+        auto* reveal = new Reveal{
+            file.parent_path(),
+            context != nullptr ? G_APP_LAUNCH_CONTEXT(g_object_ref(context)) : nullptr,
+            std::move(onFailure)};
         g_dbus_connection_call(
             bus, "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
-            "org.freedesktop.FileManager1", "ShowItems", g_variant_new("(^ass)", uris, ""),
-            nullptr, G_DBUS_CALL_FLAGS_NONE, 5000, nullptr,
+            "org.freedesktop.FileManager1", "ShowItems",
+            g_variant_new("(^ass)", uris, token != nullptr ? token : ""),
+            nullptr, G_DBUS_CALL_FLAGS_NONE, kLaunchTimeoutMilliseconds, nullptr,
             [](GObject* source, GAsyncResult* result, gpointer data) {
-                const std::unique_ptr<std::filesystem::path> parent(
-                    static_cast<std::filesystem::path*>(data));
+                const std::unique_ptr<Reveal> request(static_cast<Reveal*>(data));
+                GError* error = nullptr;
                 GVariant* reply =
-                    g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, nullptr);
+                    g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
                 if (reply != nullptr) {
                     g_variant_unref(reply);
+                } else if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ||
+                           g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_NO_REPLY)) {
+                    request->onFailure();
                 } else {
-                    openPath(*parent);
+                    // This file manager cannot select files; the folder will do.
+                    openPath(request->folder, request->context, std::move(request->onFailure));
                 }
+                g_clear_error(&error);
+                g_clear_object(&request->context);
             },
-            folder);
+            reveal);
+        g_free(token);
     }
     g_free(uri);
     g_clear_object(&bus);

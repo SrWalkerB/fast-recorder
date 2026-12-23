@@ -32,6 +32,8 @@ using transcription::encodeUtf8;
 
 constexpr int kWindowWidth = 460;
 constexpr int kWindowHeight = 570;
+constexpr char kFileManagerFailure[] =
+    "O gerenciador de arquivos não respondeu. Feche-o e tente novamente.";
 
 std::string quote(const std::string& input) {
     gchar* valid = g_utf8_make_valid(input.c_str(), -1);
@@ -805,7 +807,16 @@ void App::openRecordingsFolder() {
         notify("Não foi possível criar a pasta de gravações.");
         return;
     }
-    openPath(directory);
+    GdkAppLaunchContext* context = launchContext();
+    openPath(directory, G_APP_LAUNCH_CONTEXT(context), [this] { notify(kFileManagerFailure); });
+    g_object_unref(context);
+}
+
+GdkAppLaunchContext* App::launchContext() const {
+    GdkAppLaunchContext* context =
+        gdk_display_get_app_launch_context(gtk_widget_get_display(m_window));
+    gdk_app_launch_context_set_timestamp(context, gtk_get_current_event_time());
+    return context;
 }
 
 void App::openRecording(const std::string& path, bool reveal) {
@@ -817,11 +828,16 @@ void App::openRecording(const std::string& path, bool reveal) {
         !std::filesystem::is_regular_file(file, error) || error) {
         return;
     }
+    GdkAppLaunchContext* context = launchContext();
     if (reveal) {
-        revealFile(file);
+        revealFile(
+            file, G_APP_LAUNCH_CONTEXT(context), [this] { notify(kFileManagerFailure); });
     } else {
-        openPath(file);
+        openPath(file, G_APP_LAUNCH_CONTEXT(context), [this] {
+            notify("O reprodutor de vídeo não respondeu. Feche-o e tente novamente.");
+        });
     }
+    g_object_unref(context);
 }
 
 void App::setTranscriptionStatus(const std::wstring& status) {

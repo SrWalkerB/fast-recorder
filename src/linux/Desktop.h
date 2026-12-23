@@ -1,8 +1,11 @@
 #pragma once
 
+#include <gio/gio.h>
+
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -40,8 +43,15 @@ std::string formatSize(std::uintmax_t bytes);
 std::string formatDuration(std::uint64_t seconds);
 std::string formatDate(std::int64_t unixTime);
 
-// Opens the default app, or the file manager with the file selected.
-void openPath(const std::filesystem::path& path);
-void revealFile(const std::filesystem::path& file);
+// Opens the default app, or the file manager with the file selected. The
+// context carries the permission to take focus; without it the desktop may leave
+// the new window behind the others. onFailure also runs, on the main loop, when
+// the other app takes too long to answer.
+void openPath(
+    const std::filesystem::path& path, GAppLaunchContext* context,
+    std::function<void()> onFailure);
+void revealFile(
+    const std::filesystem::path& file, GAppLaunchContext* context,
+    std::function<void()> onFailure);
 
 } // namespace fastrecord::linux_desktop
